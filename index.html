@@ -13,7 +13,9 @@ h1 { margin-bottom: 0.25rem; font-size: 1.4rem; }
 .meta { color: #c4c7cc; margin: 0.4rem 0; line-height: 1.4; }
 nav { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.8rem 0 0; }
 nav a { font-size: 0.85rem; }
-#q { width: 100%; max-width: 28rem; padding: 0.55rem; font-size: 1rem; margin-top: 0.6rem; background: #1e1e1e; color: #e8eaed; border: 1px solid #444; }
+#q { width: 100%; max-width: 28rem; padding: 0.55rem; font-size: 1rem; margin-top: 0.6rem; background: #1e1e1e; color: #e8eaed; border: 1px solid #444; box-sizing: border-box; }
+#q-status { margin: 0.35rem 0 0; font-size: 0.85rem; color: #9aa0a6; }
+#q-status:empty { display: none; }
 details.era { margin-bottom: 1.25rem; border: 1px solid #333; border-radius: 6px; padding: 0.4rem 0.7rem 0.2rem; background: #1b1b1b; }
 details.era > summary { cursor: pointer; font-size: 1.15rem; font-weight: 600; padding: 0.35rem 0; }
 section { margin: 0.8rem 0 1.2rem; }
@@ -37,8 +39,9 @@ a { color: #8ab4f8; }
 <body>
 <header>
 <h1>Pokemon bulk hits</h1>
-<p class="meta">Source: tcgtracking, Snapshot: 12/26/2026</p>
-<input id="q" type="search" placeholder="Filter by card or set name" autocomplete="off">
+<p class="meta">Source: tcgtracking, Snapshot: 12/27/2026</p>
+<input id="q" type="search" placeholder="Search name, number (58 or 58/102), or set" autocomplete="off">
+<p id="q-status" aria-live="polite"></p>
 <nav><a href="#vintage">Vintage</a><a href="#ex">EX</a><a href="#diamond---pearl">Diamond &amp; Pearl</a><a href="#heartgold-soulsilver">HeartGold SoulSilver</a><a href="#black---white">Black &amp; White</a><a href="#xy">XY</a><a href="#sun---moon">Sun &amp; Moon</a><a href="#sword---shield">Sword &amp; Shield</a><a href="#scarlet---violet">Scarlet &amp; Violet</a><a href="#mega-evolution">Mega Evolution</a></nav>
 </header>
 <main>
@@ -3913,25 +3916,220 @@ a { color: #8ab4f8; }
 </main>
 <script>
 const box = document.getElementById("q");
-box.addEventListener("input", () => {
-  const needle = box.value.trim().toLowerCase();
-  document.querySelectorAll("details.era").forEach((era) => {
+const status = document.getElementById("q-status");
+
+function normText(value) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normNum(value) {
+  return value.toLowerCase().trim().replace(/^0+(?=\d)/, "");
+}
+
+function ownText(el) {
+  let out = "";
+  el.childNodes.forEach((node) => {
+    if (node.nodeType === 3) out += node.textContent + " ";
+  });
+  return out.trim();
+}
+
+function parseCardNumber(raw) {
+  const parts = raw.toLowerCase().trim().split("/");
+  const card = normNum(parts[0] || "");
+  const total = parts.length > 1 ? normNum(parts[1] || "") : "";
+  const digitsMatch = card.match(/^\d+/);
+  return { card, digits: digitsMatch ? digitsMatch[0] : card, total };
+}
+
+function dlDistance(a, b, maxDist) {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  let prev2 = null;
+  let prev = new Array(lb + 1);
+  for (let j = 0; j <= lb; j += 1) prev[j] = j;
+  for (let i = 1; i <= la; i += 1) {
+    const curr = new Array(lb + 1);
+    curr[0] = i;
+    let rowMin = i;
+    const ai = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lb; j += 1) {
+      const cost = ai === b.charCodeAt(j - 1) ? 0 : 1;
+      let val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (
+        i > 1 &&
+        j > 1 &&
+        ai === b.charCodeAt(j - 2) &&
+        a.charCodeAt(i - 2) === b.charCodeAt(j - 1)
+      ) {
+        val = Math.min(val, prev2[j - 2] + 1);
+      }
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    prev2 = prev;
+    prev = curr;
+  }
+  return prev[lb];
+}
+
+const eras = Array.from(document.querySelectorAll("details.era")).map((eraEl) => {
+  const eraName = normText(ownText(eraEl.querySelector("summary")));
+  const sections = Array.from(eraEl.querySelectorAll("section")).map((secEl) => {
+    const setName = normText(ownText(secEl.querySelector("h3")));
+    const rows = Array.from(secEl.querySelectorAll("tbody tr")).map((rowEl) => {
+      const cells = rowEl.querySelectorAll("td");
+      const num = parseCardNumber(cells[0] ? cells[0].textContent : "");
+      const name = normText(cells[1] ? cells[1].textContent : "");
+      const text = (name + " " + setName + " " + eraName).trim();
+      const words = Array.from(new Set(text.split(" ").filter(Boolean)));
+      return {
+        el: rowEl,
+        card: num.card,
+        digits: num.digits,
+        total: num.total,
+        name,
+        nameCompact: name.replace(/ /g, ""),
+        setName,
+        text,
+        words,
+      };
+    });
+    return { el: secEl, rows };
+  });
+  return { el: eraEl, sections };
+});
+
+function parseQuery(raw) {
+  const compact = raw.trim().replace(/\s*\/\s*/g, "/");
+  if (!compact) return null;
+  const slashPairs = [];
+  const nums = [];
+  const words = [];
+  compact.split(/\s+/).forEach((part) => {
+    const stripped = part.replace(/^#+/, "");
+    const pairMatch = stripped.match(/^(\d+[a-z]?)\/(\d*)$/i);
+    if (pairMatch) {
+      slashPairs.push([normNum(pairMatch[1]), normNum(pairMatch[2])]);
+      return;
+    }
+    if (/^\d+[a-z]?$/i.test(stripped)) {
+      nums.push(normNum(stripped));
+      return;
+    }
+    normText(stripped)
+      .split(" ")
+      .forEach((w) => {
+        if (w) words.push(w);
+      });
+  });
+  return { phrase: normText(compact), slashPairs, nums, words };
+}
+
+function matchSingleNumber(row, num) {
+  return row.card === num || row.digits === num;
+}
+
+function matchPairNumber(row, left, right) {
+  if (!matchSingleNumber(row, left)) return false;
+  if (!right) return true;
+  return row.total === right || row.total.startsWith(right);
+}
+
+function matchWord(row, token, fuzzy) {
+  if (row.text.includes(token)) return true;
+  if (token.length >= 4 && row.nameCompact.includes(token)) return true;
+  if (!fuzzy || token.length < 4) return false;
+  const maxDist = token.length <= 7 ? 1 : 2;
+  for (let i = 0; i < row.words.length; i += 1) {
+    const word = row.words[i];
+    if (word.length < 3) continue;
+    if (dlDistance(token, word, maxDist) <= maxDist) return true;
+    if (token.length >= 5 && word.length > token.length) {
+      if (dlDistance(token, word.slice(0, token.length), 1) <= 1) return true;
+    }
+  }
+  return false;
+}
+
+function matchRow(row, query, fuzzy) {
+  for (let i = 0; i < query.slashPairs.length; i += 1) {
+    const pair = query.slashPairs[i];
+    if (!matchPairNumber(row, pair[0], pair[1])) return false;
+  }
+  if (query.nums.length === 1) {
+    const n = query.nums[0];
+    const phraseOk =
+      query.words.length > 0 &&
+      (row.name.includes(query.phrase) ||
+        row.setName.includes(query.phrase) ||
+        row.setName.includes("set " + n));
+    if (!matchSingleNumber(row, n) && !phraseOk) return false;
+  } else if (query.nums.length >= 2) {
+    const asPair = matchPairNumber(row, query.nums[0], query.nums[1]);
+    const asSetAndCard =
+      query.words.length > 0 &&
+      row.setName.includes("set " + query.nums[0]) &&
+      matchSingleNumber(row, query.nums[1]);
+    if (!asPair && !asSetAndCard) return false;
+  }
+  for (let i = 0; i < query.words.length; i += 1) {
+    if (!matchWord(row, query.words[i], fuzzy)) return false;
+  }
+  return true;
+}
+
+function applyFilter(query, fuzzy) {
+  let totalVisible = 0;
+  eras.forEach((era) => {
     let eraVisible = 0;
-    era.querySelectorAll("section").forEach((section) => {
+    era.sections.forEach((section) => {
       let visible = 0;
-      section.querySelectorAll("tbody tr").forEach((row) => {
-        const hay = (era.querySelector("summary").textContent + " " + section.querySelector("h3").textContent + " " + row.textContent).toLowerCase();
-        const show = !needle || hay.includes(needle);
-        row.style.display = show ? "" : "none";
+      section.rows.forEach((row) => {
+        const show = !query || matchRow(row, query, fuzzy);
+        row.el.style.display = show ? "" : "none";
         if (show) visible += 1;
       });
-      section.style.display = visible ? "" : "none";
+      section.el.style.display = visible ? "" : "none";
       eraVisible += visible;
     });
-    era.style.display = (!needle || eraVisible) ? "" : "none";
-    era.open = Boolean(needle && eraVisible);
+    era.el.style.display = !query || eraVisible ? "" : "none";
+    era.el.open = Boolean(query && eraVisible);
+    totalVisible += eraVisible;
   });
-});
+  return totalVisible;
+}
+
+function runSearch() {
+  const query = parseQuery(box.value);
+  if (!query) {
+    applyFilter(null, false);
+    status.textContent = "";
+    return;
+  }
+  let count = applyFilter(query, false);
+  let usedFuzzy = false;
+  if (count === 0 && query.words.length > 0) {
+    count = applyFilter(query, true);
+    usedFuzzy = count > 0;
+  }
+  if (count === 0) {
+    status.textContent = "No matches";
+  } else {
+    const label = count === 1 ? "1 match" : count + " matches";
+    status.textContent = usedFuzzy ? label + " (fuzzy)" : label;
+  }
+}
+
+box.addEventListener("input", runSearch);
 document.querySelectorAll("nav a").forEach((link) => {
   link.addEventListener("click", () => {
     const era = document.querySelector(link.getAttribute("href"));
